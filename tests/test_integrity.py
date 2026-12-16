@@ -191,8 +191,8 @@ class IntegrityTests(unittest.TestCase):
             unlock = subprocess.run(
                 [sys.executable, "-m", "opengxp.admin", path, "unlock", "auth"],
                 check=False, capture_output=True, text=True)
-            self.assertEqual(unlock.returncode, 0, unlock.stderr)
-            self.assertIn("unlocked auth", unlock.stdout)
+            self.assertEqual(unlock.returncode, 1)
+            self.assertIn("refusing to append", unlock.stderr)
 
 
 if __name__ == "__main__":

@@ -33,6 +33,8 @@ from . import open_system
 from .core import GxPError
 
 MAX_BODY = 1_048_576
+# Drain a little past the cap so a client that already started sending can read the 400.
+DRAIN_LIMIT = MAX_BODY + 65_536
 
 
 def make_handler(system):
@@ -87,6 +89,14 @@ def make_handler(system):
             self.end_headers()
             self.wfile.write(data)
 
+        def _discard(self, length):
+            remaining = length
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 65_536))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+
         def _serve(self, method):
             url = urlparse(self.path)
             try:
@@ -94,7 +104,10 @@ def make_handler(system):
             except ValueError:
                 length = -1
             if length < 0 or length > MAX_BODY:
-                self.close_connection = True
+                if 0 < length <= DRAIN_LIMIT:
+                    self._discard(length)
+                else:
+                    self.close_connection = True
                 self._send(400, {"error": "body too large"})
                 return
             try:

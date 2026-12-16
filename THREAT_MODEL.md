@@ -28,10 +28,10 @@ So the following fail verification, even after those triggers are dropped:
 - Changing any hashed field (actor, time, action, record, detail, reason, either hash) and leaving the rest of the chain alone.
 - Deleting a middle row, the last row, or every row, while the anchor remains.
 - Deleting anchor rows while the audit rows remain.
-- Inserting a signature, or editing its meaning, without a matching intact `esign` event.
+- Inserting a signature, deleting one, or editing its meaning, displayed name, or time, unless the `esign` event changes in the same way.
 - Editing a version snapshot after it was signed.
 
-`verify_signatures()` returns false if the chain itself does not verify.
+`verify_signatures()` returns false if the chain itself does not verify. It also returns false when a signature row and an `esign` event do not pair one to one. The kernel refuses to append another audit row when the chain does not verify under the key this process was given, so opening a keyed file without that key cannot leave a plain SHA-256 row behind.
 
 Opening a database that already has rows and no anchor copies the current hashes into the anchor once and sets a flag. Later opens do not fill the anchor back in. Deleting the flag means deleting a trigger-protected row; doing that and restarting the process seals whatever trail is left. Treat that as replacing the file.
 
@@ -46,4 +46,4 @@ Opening a database that already has rows and no anchor copies the current hashes
 
 ## Electronic signatures
 
-A signature stores the signer's name, a meaning, a time, and the SHA-256 of the record id, version, state, and data. The password is checked again at signing time. The check is against the account database in this file. It is not a qualified signature, and it is not proof of legal identity.
+A signature stores the signer's name, a meaning, a time, and the SHA-256 of the record id, version, state, and data. The same name and time are stored in the `esign` audit event, so changing them on the signature row alone fails verification. The password is checked again at signing time. The check is against the account database in this file. It is not a qualified signature, and it is not proof of legal identity.

@@ -5,7 +5,7 @@ import tempfile
 import threading
 import unittest
 
-from opengxp import core, open_system
+from opengxp import GxPError, core, open_system
 from opengxp.core import GENESIS
 
 core.PBKDF2_ROUNDS = 1_000
@@ -103,6 +103,12 @@ class TamperTests(unittest.TestCase):
         system.db.execute("UPDATE signatures SET meaning='Forged approval'")
         self.assertFalse(system.verify_signatures(doc["id"]))
         self.assertTrue(system.verify_audit_chain()[0])
+        system.db.execute("UPDATE signatures SET full_name='Someone Else', meaning='Reviewed draft'")
+        self.assertFalse(system.verify_signatures(doc["id"]))
+        system.db.execute("UPDATE signatures SET full_name='Author', signed_at='2000-01-01T00:00:00+00:00'")
+        self.assertFalse(system.verify_signatures(doc["id"]))
+        system.db.execute("DELETE FROM signatures")
+        self.assertFalse(system.verify_signatures(doc["id"]))
 
     def test_edited_snapshot_breaks_the_signature(self):
         system, user = fresh()
@@ -145,6 +151,27 @@ class TamperTests(unittest.TestCase):
             without = open_system(path)
             self.addCleanup(without.close)
             self.assertFalse(without.verify_audit_chain()[0])
+
+    def test_missing_key_refuses_writes_and_leaves_the_chain_intact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "keyed.db")
+            system = open_system(path, audit_key=KEY)
+            system.create_user("auth", "Author", ["author"], PW)
+            system.close()
+            bare = open_system(path)
+            self.assertFalse(bare.verify_audit_chain()[0])
+            with self.assertRaisesRegex(GxPError, "refusing to append"):
+                bare.create_user("qa", "QA", ["qa"], PW)
+            bare.close()
+            wrong = open_system(path, audit_key=b"another-test-key!")
+            with self.assertRaisesRegex(GxPError, "refusing to append"):
+                wrong.create_user("qa", "QA", ["qa"], PW)
+            wrong.close()
+            restored = open_system(path, audit_key=KEY)
+            self.addCleanup(restored.close)
+            self.assertEqual(restored.verify_audit_chain(), (True, None))
+            restored.create_user("qa", "QA", ["qa"], PW)
+            self.assertEqual(restored.verify_audit_chain(), (True, None))
 
     def test_parallel_creates_keep_one_chain(self):
         system, user = fresh()

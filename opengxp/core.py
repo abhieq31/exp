@@ -132,6 +132,18 @@ def _audit_name(username):
     return cleaned or "(blank)"
 
 
+def _signature_agrees(event, signature):
+    detail = event["detail"] if isinstance(event["detail"], dict) else {}
+    return (
+        event["username"] == signature["username"]
+        and detail.get("full_name") == signature["full_name"]
+        and detail.get("meaning") == signature["meaning"]
+        and detail.get("version") == signature["version"]
+        and detail.get("content_hash") == signature["content_hash"]
+        and detail.get("signed_at") == signature["signed_at"]
+    )
+
+
 @dataclass
 class Transition:
     name: str
@@ -222,6 +234,9 @@ class GxP:
     def _audit(self, username, action, record_id, detail, reason=None):
         if not self.db.in_transaction:
             raise RuntimeError("audit writes must run inside a transaction")
+        # A missing or wrong audit key must not append a digest the real key can never accept.
+        if not self._verify_unlocked()[0]:
+            raise GxPError("audit chain does not verify; refusing to append")
         last = self._exec("SELECT hash FROM audit_trail ORDER BY seq DESC LIMIT 1").fetchone()
         prev = last["hash"] if last else GENESIS
         ts = now()
@@ -530,7 +545,13 @@ class GxP:
             )
             self._audit(
                 signer["username"], "esign", rec["id"],
-                {"meaning": meaning, "version": rec["version"], "content_hash": content_hash})
+                {
+                    "meaning": meaning,
+                    "version": rec["version"],
+                    "content_hash": content_hash,
+                    "full_name": signer["full_name"],
+                    "signed_at": ts,
+                })
 
     def signatures(self, rid):
         with self._hold():
@@ -539,7 +560,7 @@ class GxP:
                 "SELECT * FROM signatures WHERE record_id=? ORDER BY id", (rec_id,))]
 
     def verify_signatures(self, rid):
-        """Each signature must match its version snapshot and an intact audit event."""
+        """Each signature row and each esign event must match, including name and time."""
         with self._hold():
             ok, _bad = self._verify_unlocked()
             if not ok:
@@ -551,22 +572,22 @@ class GxP:
                     "SELECT * FROM record_versions WHERE record_id=? ORDER BY version", (rec_id,))
             }
             events = [event for event in self._audit_rows(rec_id) if event["action"] == "esign"]
+            pending = []
             for signature in self._exec("SELECT * FROM signatures WHERE record_id=? ORDER BY id", (rec_id,)):
+                signature = dict(signature)
                 snap = snaps.get(signature["version"])
                 if snap is None:
                     return False
                 expected = sha256(canonical([rec_id, signature["version"], snap["state"], snap["data"]]))
                 if expected != signature["content_hash"]:
                     return False
-                if not any(
-                    event["username"] == signature["username"]
-                    and event["detail"].get("meaning") == signature["meaning"]
-                    and event["detail"].get("version") == signature["version"]
-                    and event["detail"].get("content_hash") == signature["content_hash"]
-                    for event in events
-                ):
+                pending.append(signature)
+            for event in events:
+                index = next((i for i, signature in enumerate(pending) if _signature_agrees(event, signature)), None)
+                if index is None:
                     return False
-            return True
+                del pending[index]
+            return not pending
 
     # ---------- relationships ----------
     def link(self, user, src, dst, kind):

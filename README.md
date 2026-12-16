@@ -44,7 +44,7 @@ The workflows are inspired by record-keeping practices described in 21 CFR Part 
 
 ## Limitations
 
-Someone who can drop the triggers and rewrite both the chain and the anchor, and who has the HMAC key if one was set, can build a new history that verifies. Replacing the file with an older copy is invisible without a witness outside the database. The API process is trusted, and passwords travel in request headers. There is no SSO and no PostgreSQL. Verification reads the whole trail. Detail is in [THREAT_MODEL.md](THREAT_MODEL.md).
+Someone who can drop the triggers and rewrite both the chain and the anchor, and who has the HMAC key if one was set, can build a new history that verifies. The kernel will not append to a chain that does not verify under the key it was given. Replacing the file with an older copy is invisible without a witness outside the database. The API process is trusted, and passwords travel in request headers. There is no SSO and no PostgreSQL. Verification reads the whole trail. Detail is in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ## License
 
