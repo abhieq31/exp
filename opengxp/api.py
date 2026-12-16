@@ -22,13 +22,17 @@ WSGI/ASGI server in front.
   GET  /audit/verify
 """
 import json
+import os
 import sys
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import modules as m
 from . import open_system
 from .core import GxPError
+
+MAX_BODY = 1_048_576
 
 
 def make_handler(system):
@@ -41,7 +45,7 @@ def make_handler(system):
                 return system.find(query.get("type"), query.get("state"))
             case "GET", ["records", _]:
                 r = rec()
-                return {**r, "transitions": system.available_transitions(r["id"]),
+                return {**r, "transitions": system.available_transitions(r["id"], user),
                         "signatures": system.signatures(r["id"])}
             case "GET", ["records", _, "audit"]:
                 return system.audit(rec()["id"])
@@ -73,26 +77,53 @@ def make_handler(system):
         raise LookupError("not found")
 
     class Handler(BaseHTTPRequestHandler):
+        def _send(self, status, payload):
+            data = json.dumps(payload, default=list).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
         def _serve(self, method):
             url = urlparse(self.path)
             try:
-                user = system.authenticate(self.headers.get("X-User", ""), self.headers.get("X-Password", ""))
                 length = int(self.headers.get("Content-Length") or 0)
-                body = json.loads(self.rfile.read(length)) if length else {}
+            except ValueError:
+                length = -1
+            if length < 0 or length > MAX_BODY:
+                self.close_connection = True
+                self._send(400, {"error": "body too large"})
+                return
+            try:
+                user = system.authenticate(self.headers.get("X-User", ""), self.headers.get("X-Password", ""))
+                if length:
+                    try:
+                        body = json.loads(self.rfile.read(length))
+                    except json.JSONDecodeError:
+                        self._send(400, {"error": "bad request: body is not JSON"})
+                        return
+                else:
+                    body = {}
                 query = {k: v[0] for k, v in parse_qs(url.query).items()}
                 status, payload = 200, routes(user, method, [p for p in url.path.split("/") if p], query, body)
             except GxPError as e:
                 status, payload = (401 if "credential" in str(e) or "locked" in str(e) else 422), {"error": str(e)}
+            except json.JSONDecodeError:
+                status, payload = 500, {"error": "stored record is not valid JSON"}
+            except KeyError as e:
+                # KeyError is a LookupError, so it has to be handled before that branch.
+                status, payload = 400, {"error": f"bad request: {e}"}
             except LookupError as e:
                 status, payload = 404, {"error": str(e)}
-            except (KeyError, ValueError) as e:
+            except ValueError as e:
                 status, payload = 400, {"error": f"bad request: {e}"}
-            data = json.dumps(payload, default=list).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            except Exception:
+                traceback.print_exc()
+                status, payload = 500, {"error": "internal error"}
+            self._send(status, payload)
 
         def do_GET(self):
             self._serve("GET")
@@ -106,7 +137,7 @@ def make_handler(system):
 def main():
     db = sys.argv[1] if len(sys.argv) > 1 else "opengxp.db"
     port = int(sys.argv[2]) if len(sys.argv) > 2 else 8080
-    system = open_system(db)
+    system = open_system(db, audit_key=os.environ.get("OPENGXP_AUDIT_KEY") or None)
     if not system.db.execute("SELECT 1 FROM users").fetchone():
         print("No users yet. Create an admin first:\n"
               f"  python -m opengxp.admin {db} create-user admin 'Administrator' admin")

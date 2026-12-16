@@ -1,7 +1,7 @@
 [project]
 name = "opengxp"
-version = "0.1.0"
-description = "Open-source GxP suite: LIMS, QMS, DMS, MES and CSV on one Part 11 kernel"
+version = "0.2.0"
+description = "Zero-dependency Python and SQLite kernel with an append-only hash-chained audit trail"
 requires-python = ">=3.10"
 license = {text = "MIT"}
 dependencies = []

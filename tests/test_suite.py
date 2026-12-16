@@ -21,6 +21,9 @@ class KernelTests(unittest.TestCase):
     def setUp(self):
         self.s, self.u = setup_system()
 
+    def tearDown(self):
+        self.s.close()
+
     def test_audit_trail_is_append_only_and_chained(self):
         self.s.create(self.u["auth"], "dms.document", {"title": "T", "doc_code": "SOP-1", "content": "x"})
         self.assertEqual(self.s.verify_audit_chain(), (True, None))
@@ -72,6 +75,9 @@ class KernelTests(unittest.TestCase):
 class EndToEndTests(unittest.TestCase):
     def setUp(self):
         self.s, self.u = setup_system()
+
+    def tearDown(self):
+        self.s.close()
 
     def close_deviation(self, dev_id):
         s, u = self.s, self.u

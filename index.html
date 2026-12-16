@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>OpenGxP</title>
+<style>
+:root { color-scheme: light; --bg: #f4f1ea; --ink: #1c1915; --muted: #3f3933; }
+@media (prefers-color-scheme: dark) {
+  :root { color-scheme: dark; --bg: #141311; --ink: #f3efe6; --muted: #d2cbc0; }
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 17px/1.5 Georgia, "Iowan Old Style", Palatino, serif;
+}
+main { max-width: 38rem; margin: 0 auto; padding: 2rem 1rem 3rem; }
+h1 { font-size: 2rem; font-weight: 600; line-height: 1.2; margin: 0 0 0.75rem; }
+a { color: inherit; }
+a:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+code, pre {
+  font: 0.95rem/1.45 ui-monospace, "Cascadia Code", Menlo, Consolas, monospace;
+}
+pre {
+  background: transparent;
+  border: 1px solid var(--ink);
+  padding: 0.8rem 1rem;
+  overflow-x: auto;
+}
+p.note { color: var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>OpenGxP</h1>
+  <p>A zero-dependency Python and SQLite kernel that records every change in an append-only hash chain, so you can see who changed a record and whether that history was rewritten.</p>
+  <p>This host only serves a static page. The interactive walkthrough runs on your machine:</p>
+  <pre>python3 -m opengxp.demo</pre>
+  <p>Source and the threat model: <a href="https://github.com/abhieq31/exp">github.com/abhieq31/exp</a>.</p>
+  <p class="note">The workflows are inspired by regulated record-keeping practice. This project does not claim regulatory compliance.</p>
+</main>
+</body>
+</html>

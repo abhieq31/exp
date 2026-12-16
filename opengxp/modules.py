@@ -1,11 +1,11 @@
 """The five application modules. Each is a set of record types on the shared kernel plus
 the small amount of domain logic that a state machine cannot express.
 
-  QMS  - deviations, CAPA, change control                 (TrackWise-class)
-  DMS  - controlled documents, revisions, supersession    (Documentum D2-class)
-  LIMS - specifications, samples, results, OOS            (LabWare-class)
-  MES  - master batch records, electronic batch execution (PAS-X-class)
-  CSV  - URS, test scripts, execution, traceability       (ValGenesis/Kneat-class)
+  QMS  - deviations, CAPA, change control
+  DMS  - controlled documents, revisions, supersession
+  LIMS - specifications, samples, results, out-of-specification events
+  MES  - master batch records and batch execution
+  CSV  - requirements, test scripts, execution, traceability
 """
 from .core import GxPError, RecordType, Transition
 
@@ -22,37 +22,29 @@ def open_deviations(system, rid):
 
 def raise_deviation(system, source, title, description, kind):
     """Automatic cross-module escalation: any out-of-limit event opens a QMS deviation."""
-    dev = system.create(SYSTEM_USER, "qms.deviation", {
-        "title": title, "description": description, "source": source["number"], "category": kind})
-    system.link(SYSTEM_USER, source["id"], dev["id"], kind)
+    with system._tx():
+        dev = system.create(SYSTEM_USER, "qms.deviation", {
+            "title": title, "description": description, "source": source["number"], "category": kind})
+        system.link(SYSTEM_USER, source["id"], dev["id"], kind)
     return dev
 
 
-def _no_open_deviations(system, rec):
+def _no_open_deviations(system, rec, user=None):
     open_ = open_deviations(system, rec["id"])
     if open_:
         return "open deviations must be closed first: " + ", ".join(d["number"] for d in open_)
 
 
 def _fields(*names):
-    def guard(system, rec):
+    def guard(system, rec, user=None):
         missing = [n for n in names if not rec["data"].get(n)]
         if missing:
             return "required before this step: " + ", ".join(missing)
     return guard
 
 
-def _all(*guards):
-    def guard(system, rec):
-        for g in guards:
-            problem = g(system, rec)
-            if problem:
-                return problem
-    return guard
-
-
 # ======================= QMS =======================
-def _capas_closed(system, rec):
+def _capas_closed(system, rec, user=None):
     open_ = [c for c in system.linked(rec["id"], "capa") if c["state"] != "closed"]
     if open_:
         return "linked CAPAs must be closed first: " + ", ".join(c["number"] for c in open_)
@@ -88,9 +80,14 @@ QMS_TYPES = [
 
 def open_capa(system, user, deviation_id, title, action_plan):
     dev = system.get(deviation_id)
-    capa = system.create(user, "qms.capa", {"title": title, "action_plan": action_plan,
-                                            "deviation": dev["number"]})
-    system.link(user, dev["id"], capa["id"], "capa")
+    if dev["rtype"] != "qms.deviation":
+        raise GxPError("CAPA must start from a deviation")
+    if dev["state"] == "closed":
+        raise GxPError("cannot open a CAPA on a closed deviation")
+    with system._tx():
+        capa = system.create(user, "qms.capa", {"title": title, "action_plan": action_plan,
+                                                "deviation": dev["number"]})
+        system.link(user, dev["id"], capa["id"], "capa")
     return capa
 
 
@@ -124,13 +121,23 @@ def revise_document(system, user, doc_id):
     if any(d["state"] not in ("superseded", "obsolete") for d in system.linked(old["id"], "supersedes", reverse=True)):
         raise GxPError("a revision of this document is already in progress")
     data = {**old["data"], "revision": old["data"].get("revision", 1) + 1}
-    new = system.create(user, "dms.document", data)
-    system.link(user, new["id"], old["id"], "supersedes")
+    with system._tx():
+        new = system.create(user, "dms.document", data)
+        system.link(user, new["id"], old["id"], "supersedes")
     return new
 
 
 # ======================= LIMS =======================
-def _all_results_entered(system, rec):
+def _reviewer_is_independent(system, rec, user=None):
+    analysts = {
+        result.get("analyst") for result in rec["data"].get("results", {}).values()
+        if isinstance(result, dict) and result.get("analyst")
+    }
+    if user and user["username"] in analysts:
+        return "second-person review: an analyst who entered a result cannot review it"
+
+
+def _all_results_entered(system, rec, user=None):
     spec = system.get(rec["data"]["spec"])
     missing = [t["test"] for t in spec["data"]["tests"] if t["test"] not in rec["data"].get("results", {})]
     if missing:
@@ -149,7 +156,7 @@ LIMS_TYPES = [
         Transition("start_testing", ("received",), "in_testing", ("analyst",)),
         Transition("complete_testing", ("in_testing",), "tested", ("analyst",), guard=_all_results_entered),
         Transition("review", ("tested",), "reviewed", ("lab_reviewer",),
-                   signature="Second-person review of results"),
+                   signature="Second-person review of results", guard=_reviewer_is_independent),
         Transition("approve", ("reviewed",), "approved", QA,
                    signature="QA approval of sample results", guard=_no_open_deviations),
         Transition("reject", ("reviewed",), "rejected", QA, signature="QA rejection of sample",
@@ -166,8 +173,18 @@ def register_sample(system, user, spec_id, lot):
                                                "lot": lot, "results": {}})
 
 
+def _as_limit(value, label):
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise GxPError(f"{label} must be a number")
+    return value
+
+
 def evaluate(limit, value):
-    lo, hi = limit.get("min"), limit.get("max")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise GxPError("result value must be a number")
+    lo, hi = _as_limit(limit.get("min"), "minimum"), _as_limit(limit.get("max"), "maximum")
     return (lo is None or value >= lo) and (hi is None or value <= hi)
 
 
@@ -185,16 +202,27 @@ def enter_result(system, user, sample_id, test, value, reason=None):
         raise GxPError("re-entering a result requires a reason")
     passed = evaluate(limit, value)
     results[test] = {"value": value, "unit": limit.get("unit"), "pass": passed, "analyst": user["username"]}
-    sample = system.update(user, sample["id"], {"results": results}, reason, _system=True)
-    if not passed:
-        raise_deviation(system, sample, f"OOS: {test} on {sample['data']['lot']}",
-                        f"{test} = {value} {limit.get('unit', '')} outside "
-                        f"[{limit.get('min')}, {limit.get('max')}]", "oos")
+    with system._tx():
+        sample = system.update(user, sample["id"], {"results": results}, reason, _system=True)
+        if not passed:
+            raise_deviation(
+                system, sample, f"OOS: {test} on {sample['data']['lot']}",
+                f"{test} = {value} {limit.get('unit', '')} outside "
+                f"[{limit.get('min')}, {limit.get('max')}]", "oos")
     return sample
 
 
 # ======================= MES =======================
-def _all_steps_executed(system, rec):
+def _reviewer_did_not_execute(system, rec, user=None):
+    performers = {
+        step.get("by") for step in rec["data"].get("executions", {}).values()
+        if isinstance(step, dict) and step.get("by")
+    }
+    if user and user["username"] in performers:
+        return "production review must be a person who did not execute the steps"
+
+
+def _all_steps_executed(system, rec, user=None):
     missing = [s["id"] for s in rec["data"]["steps"] if s["id"] not in rec["data"]["executions"]]
     if missing:
         return "steps not executed: " + ", ".join(missing)
@@ -212,7 +240,7 @@ MES_TYPES = [
         Transition("complete", ("in_progress",), "executed", ("operator", "production_supervisor"),
                    guard=_all_steps_executed),
         Transition("production_review", ("executed",), "reviewed", ("production_supervisor",),
-                   signature="Production review of batch record"),
+                   signature="Production review of batch record", guard=_reviewer_did_not_execute),
         Transition("release", ("reviewed",), "released", QA,
                    signature="QA batch release", guard=_no_open_deviations),
         Transition("reject", ("reviewed",), "rejected", QA, signature="QA batch rejection", requires_reason=True),
@@ -246,11 +274,12 @@ def record_step(system, user, batch_id, step_id, value=None, password=None):
     with system._tx():
         batch = system.update(user, batch["id"], {"executions": executions}, None, _system=True)
         system._record_signature(user, batch, f"Performed step {step_id}")
-    if not within:
-        raise_deviation(system, batch, f"Process excursion: {expected['param']} at step {step_id}",
-                        f"{expected['param']} = {value} {expected.get('unit', '')} outside "
-                        f"[{expected.get('min')}, {expected.get('max')}]", "excursion")
-    return batch
+        if not within:
+            raise_deviation(
+                system, batch, f"Process excursion: {expected['param']} at step {step_id}",
+                f"{expected['param']} = {value} {expected.get('unit', '')} outside "
+                f"[{expected.get('min')}, {expected.get('max')}]", "excursion")
+    return system.get(batch["id"])
 
 
 def review_by_exception(system, batch_id):
@@ -277,7 +306,7 @@ def traceability(system, system_id):
     return matrix
 
 
-def _validation_complete(system, rec):
+def _validation_complete(system, rec, user=None):
     matrix = traceability(system, rec["id"])
     if not matrix:
         return "no approved requirements"
@@ -328,15 +357,18 @@ def execute_test(system, user, test_id, actuals, password):
         raise GxPError(f"expected {len(steps)} step results, got {len(actuals)}")
     system._reauthenticate(user, password)
     run = [{**s, "actual": a, "pass": a == s["expected"]} for s, a in zip(steps, actuals)]
-    runs = test["data"].get("runs", []) + [{"by": user["username"], "steps": run}]
-    test = system.update(user, test["id"], {"runs": runs}, None, _system=True)
     failed = [r for r in run if not r["pass"]]
-    test = system.transition(user, test["id"], "fail" if failed else "pass", password)
-    if failed:
-        raise_deviation(system, test, f"Test incident in {test['number']}",
-                        "; ".join(f"{r['action']}: expected {r['expected']!r}, got {r['actual']!r}"
-                                  for r in failed), "test_incident")
-    return test
+    runs = test["data"].get("runs", []) + [{"by": user["username"], "steps": run}]
+    with system._tx():
+        test = system.update(user, test["id"], {"runs": runs}, None, _system=True)
+        test = system.transition(
+            user, test["id"], "fail" if failed else "pass", password, _authenticated=True)
+        if failed:
+            raise_deviation(
+                system, test, f"Test incident in {test['number']}",
+                "; ".join(f"{r['action']}: expected {r['expected']!r}, got {r['actual']!r}" for r in failed),
+                "test_incident")
+    return system.get(test["id"])
 
 
 def install(system):

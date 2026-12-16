@@ -1,80 +1,51 @@
 # OpenGxP
 
-Open-source, single-kernel software for regulated (GxP) life-science operations:
-**LIMS + QMS + DMS + MES (eBR) + CSV** on one shared compliance core.
+A zero-dependency Python and SQLite kernel that records every change in an append-only hash chain, so you can see who changed a record and whether that history was rewritten.
 
-| Module | Commercial category it targets | What exists today |
-|---|---|---|
-| `lims` | LabWare / LabVantage-class LIMS | Specifications, sample lifecycle, result entry, automatic spec evaluation, OOS → deviation, 2nd-person review, QA approval |
-| `qms`  | TrackWise-class QMS | Deviations, CAPA, change control, closure gated on CAPA completion |
-| `dms`  | Documentum D2-class controlled documents | Draft → review → approve → effective, revisions, automatic supersession, retirement |
-| `mes`  | PAS-X-class MES / electronic batch record | Master batch record, batch execution in enforced step order, per-step operator e-signature, process limits, excursion → deviation, review by exception, QA release |
-| `csv`  | ValGenesis / Kneat-class paperless validation | System + validation plan, URS, test scripts, execution, test incidents, traceability matrix, release gated on full coverage |
+![Local demo: one controlled document and the audit chain that records it](docs/demo.png)
 
-Zero third-party dependencies: Python ≥ 3.10 standard library + SQLite.
-
-## Design: one kernel, five thin modules
-
-The commercial products above are sold separately, but ~80% of each is the same machinery:
-records with a lifecycle, who-may-do-what, an audit trail, and e-signatures. OpenGxP builds that
-once (`opengxp/core.py`, ~350 lines) and each module is mostly declarative state machines
-(`opengxp/modules.py`). Cross-module links are native, not integrations: an OOS result in LIMS
-or an excursion in MES opens a QMS deviation, and the sample/batch cannot be approved/released
-until it is closed.
-
-### Part 11 / Annex 11 controls in the kernel
-
-| Requirement | Implementation |
-|---|---|
-| 11.10(d) limited access, 11.300 credential controls | Unique users, salted PBKDF2-SHA256, lockout after 3 failures |
-| 11.10(e) audit trail (who/what/when/why, old values kept) | Every create/update/transition/signature/login failure logged; DB triggers make it append-only; SHA-256 hash chain detects tampering even by a DB admin (`verify_audit_chain`) |
-| Annex 11 §9 reason for change | `update()` refuses changes without a reason |
-| 11.10(f) operational sequencing | Workflow transitions with source-state checks and guards |
-| 11.10(g) authority checks | Role per transition; optional separation of duties (author ≠ approver) |
-| 11.50 / 11.70 / 11.200 e-signatures | Password re-entry, printed name, UTC time, meaning; bound to a hash of the signed version (`verify_signatures`) |
-| Data integrity (ALCOA+) | Immutable version snapshot per change; optimistic locking against concurrent edits |
-
-## Quick start
+Interactive walkthrough, on your machine only:
 
 ```bash
-python3 -m unittest discover -s tests -t .      # 11 end-to-end tests, <2 s
-python3 -m opengxp.admin opengxp.db create-user qa1 "Q. Approver" qa
-python3 -m opengxp.api opengxp.db 8080          # REST API, see opengxp/api.py for routes
+python3 -m opengxp.demo
 ```
 
-Python use:
+Then open http://127.0.0.1:8765
+
+The public page is [exp-snowy-nine.vercel.app](https://exp-snowy-nine.vercel.app). As of this writing that host answers with Vercel's `NOT_FOUND`.
+
+## Quickstart
+
+Python 3.10 or newer. Nothing to install.
+
+```bash
+python3 -m unittest discover -s tests -t .
+python3 -m opengxp.demo
+python3 -m opengxp.admin opengxp.db create-user qa1 "Q. Approver" qa
+python3 -m opengxp.api opengxp.db 8080
+```
+
+`create-user` asks for a password. The API listens on `127.0.0.1` and reads `X-User` and `X-Password` on each request. `python3 -m opengxp.admin opengxp.db verify` prints whether the chain still matches.
 
 ```python
-from opengxp import open_system, modules as m
-s = open_system("opengxp.db")
+from opengxp import open_system
+system = open_system("opengxp.db", audit_key=b"replace-this-key!")
 ```
-`tests/test_suite.py` walks every module end-to-end and is the best usage reference.
 
-## Honest gap to commercial suites
+Set the same secret in `OPENGXP_AUDIT_KEY` when you use the API or `verify` on that file. The key is not written into the database.
 
-This is a working foundation, not a drop-in replacement. Rough order-of-magnitude: each
-commercial product is 10⁶+ lines and decades of customer-driven features. What is missing,
-roughly in the order a pilot site would hit it:
+## How it works
 
-1. **UI** – only a REST API exists. A web front end is the biggest single gap.
-2. **Production deployment** – PostgreSQL backend, TLS, SSO/LDAP, session tokens, backup/restore, HA.
-3. **Instrument & equipment integration** – balances, HPLC/CDS (Empower/Chromeleon), OPC-UA/PLC for MES, label printing.
-4. **Configurable forms/workflows** – today a new record type means Python code; commercial tools let QA configure it.
-5. **Domain depth** – LIMS: stability studies, environmental monitoring, sample plans, reagents/instruments calibration. MES: weigh & dispense, material genealogy/ERP (SAP) interface, equipment status, yield reconciliation. DMS: PDF rendering, watermarks, training records tied to SOP effectivity. QMS: complaints, audits, supplier quality, trending.
-6. **Electronic records export** – human-readable + PDF copies for inspectors (11.10(b)).
+Lab samples, deviations and CAPA, controlled documents, batch records, and a validation trace matrix are declarative workflows on one kernel (`opengxp/core.py`). A transition checks the current state, the caller's role, an optional reason, and, when the step needs a signature, the password. The previous version stays in the file.
 
-Unknowns: "Tantra" and "GoVal" from the original request could not be identified with
-certainty; `csv` assumes GoVal means a paperless validation lifecycle tool.
+An audit row is the SHA-256 of the previous row's hash plus the time, actor, action, and detail. With an `audit_key`, that digest is an HMAC. Triggers reject updates and deletes of the trail, the signature log, the version snapshots, and a parallel anchor of those hashes. `verify_audit_chain()` recomputes the chain and checks the anchor.
 
-## Regulatory note
+The workflows are inspired by record-keeping practices described in 21 CFR Part 11 and EU GMP Annex 11. OpenGxP is not certified, validated, or a compliance claim against those regulations.
 
-No software is "Part 11 compliant" or "validated" out of the box: the regulated company validates
-it for its intended use (GAMP 5, risk-based). The `csv` module and this test suite are a starting
-point for that evidence, and OpenGxP is GAMP Category 4/5 depending on how much you configure or extend it.
+## Limitations
 
-Product names above are trademarks of their owners and are used only to describe categories;
-OpenGxP is not affiliated with them.
+Someone who can drop the triggers and rewrite both the chain and the anchor, and who has the HMAC key if one was set, can build a new history that verifies. Replacing the file with an older copy is invisible without a witness outside the database. The API process is trusted, and passwords travel in request headers. There is no SSO and no PostgreSQL. Verification reads the whole trail. Detail is in [THREAT_MODEL.md](THREAT_MODEL.md).
 
 ## License
 
-MIT – see `LICENSE`.
+MIT.
