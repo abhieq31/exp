@@ -25,6 +25,8 @@ class ApiTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
+        cls.server.server_close()
+        cls.system.close()
 
     def call(self, method, path, body=None, user="auth"):
         req = urllib.request.Request(self.base + path, method=method,
@@ -49,6 +51,33 @@ class ApiTests(unittest.TestCase):
         _, audit = self.call("GET", f"/records/{doc['number']}/audit")
         self.assertIn("esign", [a["action"] for a in audit])
         self.assertEqual(self.call("GET", "/audit/verify")[1], {"intact": True, "first_bad_seq": None})
+
+    def test_unknown_route_and_bad_json(self):
+        status, _body = self.call("GET", "/no-such-route")
+        self.assertEqual(status, 404)
+        status, body = self.call("POST", "/records", {"type": "dms.document"})
+        self.assertEqual(status, 400)
+        self.assertIn("bad request", body["error"])
+        req = urllib.request.Request(
+            self.base + "/records", data=b"not-json", method="POST",
+            headers={"X-User": "auth", "X-Password": PW, "Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(req)
+            self.fail("expected HTTP error")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(exc.code, 400)
+
+    def test_rejects_oversized_body(self):
+        payload = b"{" + b" " * (1_048_576)
+        req = urllib.request.Request(
+            self.base + "/records", data=payload, method="POST",
+            headers={"X-User": "auth", "X-Password": PW, "Content-Type": "application/json"})
+        try:
+            urllib.request.urlopen(req)
+            self.fail("expected HTTP error")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(exc.code, 400)
+            self.assertIn(b"too large", exc.read())
 
     def test_rejects_bad_credentials(self):
         req = urllib.request.Request(self.base + "/types", headers={"X-User": "qa", "X-Password": "bad"})
